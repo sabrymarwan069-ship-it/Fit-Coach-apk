@@ -1,0 +1,77 @@
+name: Publish APK
+
+# Run manually from the Actions tab after an EAS "preview" build finishes.
+# Inputs: the Expo artifact URL of the .apk, the app version, and the Android versionCode of that build.
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: 'Direct URL of the finished .apk (from the Expo build page)'
+        required: true
+      version:
+        description: 'App version, e.g. 2.64.4'
+        required: true
+      version_code:
+        description: 'Android versionCode of this build, e.g. 20'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ inputs.version_code }}
+          URL: ${{ inputs.apk_url }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version"; exit 1; }
+          [[ "$CODE" =~ ^[0-9]+$ ]] || { echo "bad version_code"; exit 1; }
+          [[ "$URL" =~ ^https:// ]] || { echo "apk_url must be https"; exit 1; }
+
+      - name: Download and check the APK
+        env:
+          URL: ${{ inputs.apk_url }}
+        run: |
+          curl -fsSL "$URL" -o FitCoach.apk
+          SIZE=$(stat -c %s FitCoach.apk)
+          echo "size=$SIZE"
+          [ "$SIZE" -ge 5242880 ] || { echo "file is too small to be an APK"; exit 1; }
+          unzip -l FitCoach.apk | grep -q AndroidManifest.xml || { echo "not an APK"; exit 1; }
+          echo "MD5=$(md5sum FitCoach.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Create the release (becomes "latest")
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ inputs.version_code }}
+        run: |
+          gh release create "v${VERSION}-${CODE}" FitCoach.apk \
+            --title "Fit Coach ${VERSION} (build ${CODE})" \
+            --notes "Android APK ${VERSION}, versionCode ${CODE}." \
+            --latest
+
+      - name: Publish the release manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ inputs.version_code }}
+        run: |
+          cat > app-release.json <<JSON
+          {
+            "version": "${VERSION}",
+            "androidVersionCode": ${CODE},
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/FitCoach.apk",
+            "md5": "${MD5}"
+          }
+          JSON
+          sed -i 's/^          //' app-release.json
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add app-release.json
+          git commit -m "Release ${VERSION} (build ${CODE})"
+          git push
