@@ -34,6 +34,14 @@ jobs:
           [[ "$CODE" =~ ^[0-9]+$ ]] || { echo "bad version_code"; exit 1; }
           [[ "$URL" =~ ^https:// ]] || { echo "apk_url must be https"; exit 1; }
 
+      - name: Refuse a build that is not newer than the published one
+        env:
+          CODE: ${{ inputs.version_code }}
+        run: |
+          CUR=$(jq -r '.androidVersionCode // 0' app-release.json 2>/dev/null || echo 0)
+          echo "published=$CUR new=$CODE"
+          [ "$CODE" -gt "$CUR" ] || { echo "versionCode $CODE is not higher than published $CUR - phones would never see an update"; exit 1; }
+
       - name: Download and check the APK
         env:
           URL: ${{ inputs.apk_url }}
