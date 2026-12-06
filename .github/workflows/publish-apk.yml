@@ -42,6 +42,17 @@ jobs:
           echo "published=$CUR new=$CODE"
           [ "$CODE" -gt "$CUR" ] || { echo "versionCode $CODE is not higher than published $CUR - phones would never see an update"; exit 1; }
 
+      - name: Refuse an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          CODE: ${{ inputs.version_code }}
+        run: |
+          if gh release view "v${VERSION}-${CODE}" >/dev/null 2>&1; then
+            echo "release v${VERSION}-${CODE} already exists - bump the version instead of republishing"
+            exit 1
+          fi
+
       - name: Download and check the APK
         env:
           URL: ${{ inputs.apk_url }}
@@ -52,6 +63,27 @@ jobs:
           [ "$SIZE" -ge 5242880 ] || { echo "file is too small to be an APK"; exit 1; }
           unzip -l FitCoach.apk | grep -q AndroidManifest.xml || { echo "not an APK"; exit 1; }
           echo "MD5=$(md5sum FitCoach.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "SHA256=$(sha256sum FitCoach.apk | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Check the signing certificate
+        env:
+          EXPECTED: ${{ vars.APK_CERT_SHA256 }}
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          if [ -z "$BT" ] || [ ! -x "$BT/apksigner" ]; then
+            echo "apksigner not found - cannot read the signing certificate"
+            [ -z "$EXPECTED" ] || { echo "APK_CERT_SHA256 is set but apksigner is missing"; exit 1; }
+            exit 0
+          fi
+          GOT=$("$BT/apksigner" verify --print-certs FitCoach.apk | awk '/certificate SHA-256 digest/{print $NF; exit}' | tr -d ':' | tr 'A-Z' 'a-z')
+          echo "signing certificate SHA-256: $GOT"
+          if [ -z "$EXPECTED" ]; then
+            echo "APK_CERT_SHA256 is not set yet. Put the value above in Settings > Secrets and variables > Actions > Variables to lock the signing key for future releases."
+            exit 0
+          fi
+          WANT=$(echo "$EXPECTED" | tr -d ':' | tr 'A-Z' 'a-z')
+          [ "$GOT" = "$WANT" ] || { echo "APK is not signed with the expected key"; exit 1; }
 
       - name: Create the release (becomes "latest")
         env:
@@ -69,12 +101,18 @@ jobs:
           VERSION: ${{ inputs.version }}
           CODE: ${{ inputs.version_code }}
         run: |
+          # apkUrl stays on releases/latest so older app builds keep working.
+          # apkUrlVersioned pins this exact build; newer app builds prefer it.
+          # blocked:false resets the kill switch on every new release.
           cat > app-release.json <<JSON
           {
             "version": "${VERSION}",
             "androidVersionCode": ${CODE},
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/FitCoach.apk",
-            "md5": "${MD5}"
+            "apkUrlVersioned": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}-${CODE}/FitCoach.apk",
+            "md5": "${MD5}",
+            "sha256": "${SHA256}",
+            "blocked": false
           }
           JSON
           sed -i 's/^          //' app-release.json
