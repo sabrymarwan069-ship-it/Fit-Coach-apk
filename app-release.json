@@ -1,9 +1,9 @@
 {
-  "version": "2.65.1",
-  "androidVersionCode": 27,
+  "version": "2.65.2",
+  "androidVersionCode": 28,
   "apkUrl": "https://github.com/sabrymarwan069-ship-it/Fit-Coach-apk/releases/latest/download/FitCoach.apk",
-  "apkUrlVersioned": "https://github.com/sabrymarwan069-ship-it/Fit-Coach-apk/releases/download/v2.65.1-27/FitCoach.apk",
-  "md5": "2244563546877eeab8e7763cb3e9e328",
-  "sha256": "fb7edb78b92ca4702f6b4a44efba81e4770ecfc2e14160303cd5173909d45851",
+  "apkUrlVersioned": "https://github.com/sabrymarwan069-ship-it/Fit-Coach-apk/releases/download/v2.65.2-28/FitCoach.apk",
+  "md5": "a8927fc7402c984e6e281875c265216e",
+  "sha256": "893780c21a71b77614e728fb2a48003ec13be4991920d3fa1af775400b936989",
   "blocked": false
 }
