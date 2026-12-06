@@ -1,12 +1,14 @@
 name: Database backup
 
-# Nightly logical dump of the Fit Coach Supabase database (project nsjbbpzvnawgbymxgxjp).
-# Runs in this public repo because Actions on the private repo is blocked by the
-# account's billing state; public repos get free Actions minutes.
+# Nightly logical dump of the Fit Coach Supabase database (project nsjbbpzvnawgbymxgxjp),
+# plus a restore rehearsal of that same dump, in the same run.
 #
-# Privacy: the dump holds real user data, so it is encrypted with GPG AES-256
-# BEFORE it leaves the runner. Only the encrypted file is uploaded. Nothing from
-# the database is ever printed to the log; the log shows size, checksum and row counts only.
+# Why this repo: Actions on the private fit-coach repo is blocked by the account's
+# billing state; public repos get free Actions minutes.
+#
+# Privacy: the dump holds real user data, so it is encrypted with GPG AES-256 before it
+# leaves the runner and only the encrypted file is uploaded. Nothing from the database is
+# ever printed to the log - the log shows size, checksum, table count and row counts only.
 #
 # Repository secrets required:
 #   SUPABASE_DB_PASSWORD   - the database password
@@ -90,3 +92,86 @@ jobs:
             ${{ env.NAME }}.contents.txt
             ${{ env.NAME }}.rowcounts.csv
           retention-days: 90
+
+  verify-restore:
+    needs: dump
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      pg:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: verifyonly
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: verifyonly
+      PGDATABASE: postgres
+      PGSSLMODE: disable
+    steps:
+      - name: Install PostgreSQL 17 client
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          psql -At -c 'select version()'
+
+      - name: Download the artifact this run produced
+        uses: actions/download-artifact@v4
+        with:
+          pattern: db-backup-*
+          path: restore
+
+      - name: Decrypt, restore, compare row counts
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          cd restore/db-backup-*
+          BASE=$(basename ./*.dump.gpg .gpg)
+          echo "artifact: ${BASE}"
+
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --passphrase-fd 0 \
+            --output "${BASE}.dump" --decrypt "${BASE}.dump.gpg"
+          echo "decrypted: $(du -h "${BASE}.dump" | cut -f1)"
+
+          sha256sum -c "${BASE}.dump.sha256"
+
+          psql -c "create role anon; create role authenticated; create role service_role;" 2>/dev/null || true
+
+          pg_restore -d postgres --no-owner --no-privileges "${BASE}.dump" 2> restore-errors.txt || true
+          echo "restore messages: $(wc -l < restore-errors.txt) (extension/role noise outside Supabase is expected)"
+          grep -c 'error:' restore-errors.txt || true
+
+          psql -At -F',' -c "
+            select table_schema || '.' || table_name,
+                   (xpath('/row/c/text()',
+                          query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name),
+                                       false, true, '')))[1]::text::bigint
+            from information_schema.tables
+            where table_schema in ('public', 'auth', 'storage')
+              and table_type = 'BASE TABLE'
+            order by 1
+          " > restored-rowcounts.csv
+
+          echo "tables restored: $(wc -l < restored-rowcounts.csv) of $(wc -l < "${BASE}.rowcounts.csv") recorded"
+          if diff <(sort "${BASE}.rowcounts.csv") <(sort restored-rowcounts.csv) > rowcount-diff.txt; then
+            echo "RESTORE REHEARSAL PASSED: every recorded row count matches"
+          else
+            echo "::error::restore rehearsal FAILED - row counts differ"
+            cat rowcount-diff.txt
+            exit 1
+          fi
