@@ -141,11 +141,12 @@ jobs:
         run: |
           set -euo pipefail
           cd restore/db-backup-*
-          BASE=$(basename ./*.dump.gpg .gpg)
+          GPG_FILE=$(ls ./*.dump.gpg)
+          BASE=$(basename "$GPG_FILE" .dump.gpg)
           echo "artifact: ${BASE}"
 
           printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --passphrase-fd 0 \
-            --output "${BASE}.dump" --decrypt "${BASE}.dump.gpg"
+            --output "${BASE}.dump" --decrypt "$GPG_FILE"
           echo "decrypted: $(du -h "${BASE}.dump" | cut -f1)"
 
           sha256sum -c "${BASE}.dump.sha256"
