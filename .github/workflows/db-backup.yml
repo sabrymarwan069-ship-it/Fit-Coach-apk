@@ -1,0 +1,92 @@
+name: Database backup
+
+# Nightly logical dump of the Fit Coach Supabase database (project nsjbbpzvnawgbymxgxjp).
+# Runs in this public repo because Actions on the private repo is blocked by the
+# account's billing state; public repos get free Actions minutes.
+#
+# Privacy: the dump holds real user data, so it is encrypted with GPG AES-256
+# BEFORE it leaves the runner. Only the encrypted file is uploaded. Nothing from
+# the database is ever printed to the log; the log shows size, checksum and row counts only.
+#
+# Repository secrets required:
+#   SUPABASE_DB_PASSWORD   - the database password
+#   BACKUP_PASSPHRASE      - passphrase that encrypts the dump (needed to restore)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * *'   # 02:00 UTC = 04:00 Cairo, nightly
+
+permissions:
+  contents: read
+
+env:
+  PGHOST: aws-0-eu-central-1.pooler.supabase.com
+  PGPORT: '5432'
+  PGUSER: postgres.nsjbbpzvnawgbymxgxjp
+  PGDATABASE: postgres
+  PGSSLMODE: require
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install PostgreSQL 17 client
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          pg_dump --version
+
+      - name: Dump, verify and encrypt
+        env:
+          PGPASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PGPASSWORD:-}" ]; then echo "::error::secret SUPABASE_DB_PASSWORD is not set"; exit 1; fi
+          if [ -z "${BACKUP_PASSPHRASE:-}" ]; then echo "::error::secret BACKUP_PASSPHRASE is not set"; exit 1; fi
+          STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+          NAME="fit-coach-${STAMP}"
+          echo "NAME=${NAME}" >> "$GITHUB_ENV"
+
+          pg_dump --format=custom --compress=9 --no-owner --no-privileges --file "${NAME}.dump"
+          sha256sum "${NAME}.dump" > "${NAME}.dump.sha256"
+          pg_restore --list "${NAME}.dump" > "${NAME}.contents.txt"
+
+          psql -At -F',' -c "
+            select table_schema || '.' || table_name,
+                   (xpath('/row/c/text()',
+                          query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name),
+                                       false, true, '')))[1]::text::bigint
+            from information_schema.tables
+            where table_schema in ('public', 'auth', 'storage')
+              and table_type = 'BASE TABLE'
+            order by 1
+          " > "${NAME}.rowcounts.csv"
+
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 --output "${NAME}.dump.gpg" "${NAME}.dump"
+          rm -f "${NAME}.dump"
+
+          echo "dump size: $(du -h "${NAME}.dump.gpg" | cut -f1) (encrypted)"
+          echo "tables: $(grep -c 'TABLE DATA' "${NAME}.contents.txt")"
+          echo "sha256: $(cut -d' ' -f1 "${NAME}.dump.sha256")"
+          echo "row count rows: $(wc -l < "${NAME}.rowcounts.csv")"
+
+      - name: Upload encrypted dump
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.dump.gpg
+            ${{ env.NAME }}.dump.sha256
+            ${{ env.NAME }}.contents.txt
+            ${{ env.NAME }}.rowcounts.csv
+          retention-days: 90
