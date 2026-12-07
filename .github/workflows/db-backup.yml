@@ -17,7 +17,8 @@ name: Database backup
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 2 * * *'   # 02:00 UTC = 04:00 Cairo, nightly
+    - cron: '23 2 * * *'  # 02:23 UTC = 04:23 Cairo, nightly. Off the hour on purpose:
+                          # GitHub delays scheduled runs at the top of the hour.
 
 permissions:
   contents: read
